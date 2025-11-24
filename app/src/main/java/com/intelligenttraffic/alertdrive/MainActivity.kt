@@ -30,7 +30,7 @@ class MainActivity : AppCompatActivity() {
     // 4-hour driving warning
     private val drivingWarningHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private lateinit var drivingWarningRunnable: Runnable
-    private val FOUR_HOURS_IN_MILLIS = 20 * 1000L // 4 hours
+    private val FOUR_HOURS_IN_MILLIS = 60 * 1000L // 4 hours
 
     // Popup camera ở màn hình chính
     private var backPressedTime: Long = 0

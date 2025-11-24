@@ -11,6 +11,10 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
+import android.graphics.PointF
+import com.google.mlkit.vision.face.FaceContour
+import kotlin.math.pow
+import kotlin.math.sqrt
 
 /**
  * Simple Real-Time Drowsiness Detection System
@@ -24,8 +28,8 @@ class DrowsinessDetector(
 ) : ImageAnalysis.Analyzer {
 
     companion object {
-        private const val EAR_THRESHOLD = 0.15f
-        private const val CONSECUTIVE_FRAMES = 5
+        private const val EAR_THRESHOLD = 0.22f
+        private const val CONSECUTIVE_FRAMES = 5  // Tránh cảnh báo nhah khi chớp mắt
     }
 
     private var frameSkipCounter = 0
@@ -36,10 +40,19 @@ class DrowsinessDetector(
     // Simple face detector
     private val detector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+            // 1. Phải dùng ACCURATE để điểm mắt đứng yên, không bị rung lắc sai số
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+
+            // 2. BẮT BUỘC PHẢI CÓ dòng này mới lấy được điểm p1, p2... để tính công thức
+            .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
+
+            // 3. Hỗ trợ thêm
+            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
-            .enableTracking()
+
+            // 4. Giữ nguyên setting kích thước của bạn
             .setMinFaceSize(0.15f)
+            .enableTracking()
             .build()
     )
 
@@ -127,17 +140,59 @@ class DrowsinessDetector(
         }
     }
 
-    private fun calculateEAR(face: Face): Float {
-        val leftProb = face.leftEyeOpenProbability
-        val rightProb = face.rightEyeOpenProbability
+    // Hàm tính khoảng cách Euclidean giữa 2 điểm
+    private fun euclideanDistance(p1: PointF, p2: PointF): Float {
+        val xDiff = p1.x - p2.x
+        val yDiff = p1.y - p2.y
+        return sqrt(xDiff.pow(2) + yDiff.pow(2))
+    }
 
-        if (leftProb != null && rightProb != null) {
-            // Use average eye open probability as EAR
-            return (leftProb + rightProb) / 2f
+    private fun calculateEAR(face: Face): Float {
+        // Lấy danh sách điểm viền mắt trái và phải
+        val leftEyeContour = face.getContour(FaceContour.LEFT_EYE)?.points
+        val rightEyeContour = face.getContour(FaceContour.RIGHT_EYE)?.points
+
+        if (leftEyeContour.isNullOrEmpty() || rightEyeContour.isNullOrEmpty()) {
+            // Nếu không tìm thấy viền mắt (do xa quá hoặc che mặt), trả về giá trị an toàn
+            return 0.3f
         }
 
-        // Fallback to default
-        return 0.3f
+        // Tính EAR cho từng mắt
+        val leftEAR = getEyeAspectRatio(leftEyeContour)
+        val rightEAR = getEyeAspectRatio(rightEyeContour)
+
+        // Trả về trung bình cộng của 2 mắt để tăng độ chính xác
+        return (leftEAR + rightEAR) / 2.0f
+    }
+
+    // Hàm áp dụng công thức trong ảnh
+    private fun getEyeAspectRatio(points: List<PointF>): Float {
+
+        //  1  2  3  4  5  6  7
+        //0 ------------------- 8
+        //  15 14 13 12 11 10 9
+
+        // Mapping đơn giản hóa nhưng chính xác cao với ML Kit:
+        val p1 = points[0]  // Khóe mắt trái
+        val p4 = points[8]  // Khóe mắt phải (đuôi mắt)
+
+        val p2 = points[4]  // Đỉnh trên giữa
+        val p6 = points[12] // Đỉnh dưới giữa
+
+        // Để mô phỏng p3-p5 như công thức (cặp dọc thứ 2), ta lấy cặp bên cạnh:
+        val p3 = points[5] // hoặc 3
+        val p5 = points[11] // hoặc 13
+
+        // Tính các khoảng cách
+        val dist_p2_p6 = euclideanDistance(p2, p6)
+        val dist_p3_p5 = euclideanDistance(p3, p5)
+        val dist_p1_p4 = euclideanDistance(p1, p4)
+
+        // Tránh chia cho 0
+        if (dist_p1_p4 == 0f) return 0f
+
+        // Áp dụng công thức EAR = (|p2-p6| + |p3-p5|) / (2 * |p1-p4|)
+        return (dist_p2_p6 + dist_p3_p5) / (2 * dist_p1_p4)
     }
 
     private fun drawOverlay(bitmap: Bitmap, face: Face, alertLevel: AlertLevel) {
